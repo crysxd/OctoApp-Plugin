@@ -610,10 +610,10 @@ class NotificationsHandler(INotificationHandler):
 
     # Called by the bed cooldown watcher when the bed is done cooling down.
     def OnBedCooldownComplete(self, bedTempCelsius:float) -> None:
-        # if self._shouldIgnoreEvent():
-        #     return
-        # self._sendEvent("bedcooldowncomplete", { "BedTempC": str(round(float(bedTempCelsius), 2)) })
-        self.Logger.debug(f"Bed cooled down to {bedTempCelsius}, notfication not implemented -> skipping")
+        if self._shouldIgnoreEvent():
+            return
+        self.Logger.info(f"Bed cooled down to {bedTempCelsius}, sending notification")
+        self._sendEvent(NotificationSender.EVENT_BED_COOLDOWN, { "BedTempC": str(round(float(bedTempCelsius), 2)) })
 
 
     # Assuming the current time is set at the start of the printer correctly.
