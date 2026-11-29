@@ -31,6 +31,7 @@ class NotificationSender:
     EVENT_RESUME="resume"
     EVENT_THIRD_LAYER_DONE="third_layer_done"
     EVENT_FIRST_LAYER_DONE="first_layer_done"
+    EVENT_BED_COOLDOWN="bed_cooldown"
 
     STATE_CUSTOM_EVENT_MESSAGE = "message"
     STATE_CUSTOM_EVENT_DETAIL = "detail"
@@ -187,6 +188,8 @@ class NotificationSender:
             filterName = "interaction"
         elif event == self.EVENT_BEEP:
             filterName = "beep"
+        elif event == self.EVENT_BED_COOLDOWN:
+            filterName = "bed_cooldown"
         else:
             return targets
 
@@ -270,6 +273,8 @@ class NotificationSender:
                 eventType = "idle"
             elif event == self.EVENT_CUSTOM:
                 eventType = "custom"
+            elif event == self.EVENT_BED_COOLDOWN:
+                eventType = "bed_cooled_down"
             else: 
                 self.Logger.error(f"Unhandled event: {event}")
 
@@ -343,6 +348,20 @@ class NotificationSender:
                     "title-loc-key": "print_notification___beep_title",
                     "title-loc-args": [],
                     "loc-key": "print_notification___beep_message",
+                    "loc-args": [self.PrinterName]
+                },
+                "sound": "default",
+            }
+
+        elif event == self.EVENT_BED_COOLDOWN:
+            # Fired after the print is over, so the Live Activity already ended. Send as plain alert.
+            return {
+                "alert": {
+                    "title": "Bed cooled down",
+                    "body": f"Time to remove the print from {self.PrinterName}",
+                    "title-loc-key": "print_notification___bed_cooled_down_title",
+                    "title-loc-args": [],
+                    "loc-key": "print_notification___bed_cooled_down_message",
                     "loc-args": [self.PrinterName]
                 },
                 "sound": "default",
@@ -590,7 +609,7 @@ class NotificationSender:
             if len(android):
                 # If we have android...return any way. Handled all the same.
                 return android
-            elif event in [self.EVENT_CUSTOM, self.EVENT_BEEP, self.EVENT_FIRST_LAYER_DONE, self.EVENT_THIRD_LAYER_DONE]:
+            elif event in [self.EVENT_CUSTOM, self.EVENT_BEEP, self.EVENT_FIRST_LAYER_DONE, self.EVENT_THIRD_LAYER_DONE, self.EVENT_BED_COOLDOWN]:
                 # If we have an event Live Activities can't handle send via notification
                 return ios
             elif event == self.EVENT_STARTED and hasActivityAutoStart:
