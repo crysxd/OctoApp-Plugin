@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "OctoApp"
 # Note that this is also parsed by linux_host/version.py, so the string and format must remain the same!
-version = "3.2.5"
+version = "3.2.6"
 description = "The Companion Plugin for OctoApp"
 authors = [
     { name = "Christian Würthner", email = "hello@octoapp.eu" },
