@@ -18,15 +18,23 @@ from .bambumodels import BambuHmsEntry, BambuState, BambuPrintErrors
 # and to act as the printer state interface for Bambu printers.
 class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
 
+    # Minimum time between two notifications for the same HMS code (attr, code).
+    HmsRenotifyCooldownSec = 60 * 60
+
     def __init__(self, logger:LoggerLike) -> None:
         self.Logger = logger
         self.NotificationsHandler:NotificationsHandler = None #pyright: ignore[reportAttributeAccessIssue]
         self.LastState:Optional[str] = None
         # Tracks the HMS codes we've already sent a notification for.
-        # Keys are (attr, code, timestamp) tuples. Entries are only removed when print progress
-        # advances and the code is no longer active, meaning the issue was resolved.
+        # Keys are (attr, code) tuples. The timestamp is deliberately NOT part of the key: some printers raise
+        # transient codes (e.g. 0500-0500-0001-0031 when a LAN client installs its certificate) that clear
+        # within seconds and come back with a fresh timestamp every time, which caused a notification every few minutes.
+        # Entries are only removed when print progress advances and the code is no longer active, meaning the issue was resolved.
         # This prevents re-notification on reconnects or brief code disappearances.
-        self._notifiedHmsCodes:FrozenSet[Tuple[int, int, int]] = frozenset()
+        self._notifiedHmsCodes:FrozenSet[Tuple[int, int]] = frozenset()
+        # Last time (monotonic seconds) we sent a notification for an HMS code, keyed by (attr, code).
+        # Used to rate-limit codes that flap on and off while a print progresses.
+        self._lastHmsNotificationTimeSec:Dict[Tuple[int, int], float] = {}
         # Cached HMS index page content for description lookups.
         self._hmsIndexPageCache:Optional[str] = None
 
@@ -110,12 +118,19 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         # On the first full sync we absorb existing codes silently - they were already there before we connected.
         printMsg = msg.get("print", {})
         if "hms" in printMsg or "print_error" in printMsg:
-            currentEntries = {(e.attr, e.code, e.timestamp): e for e in bambuState.GetHmsEntries()}
+            currentEntries = {(e.attr, e.code): e for e in bambuState.GetHmsEntries()}
             currentCodes = frozenset(currentEntries.keys())
             if not isFirstFullSyncResponse:
+                now = time.monotonic()
                 for key in currentCodes - self._notifiedHmsCodes:
-                    self.BambuOnHmsCode(currentEntries[key])
                     self._notifiedHmsCodes = self._notifiedHmsCodes | frozenset([key])
+                    # Filament run outs are never rate-limited, a second run out in the same print needs user action again.
+                    lastSent = self._lastHmsNotificationTimeSec.get(key)
+                    if not currentEntries[key].is_filament_runout and lastSent is not None and now - lastSent < self.HmsRenotifyCooldownSec:
+                        self.Logger.info(f"HMS code {BambuState.FormatHmsCode(key[0], key[1])} reappeared, but was notified {int(now - lastSent)}s ago -> skipping")
+                        continue
+                    self._lastHmsNotificationTimeSec[key] = now
+                    self.BambuOnHmsCode(currentEntries[key])
             else:
                 # Absorb codes present at connect-time without notifying.
                 self._notifiedHmsCodes = self._notifiedHmsCodes | currentCodes

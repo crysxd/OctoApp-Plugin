@@ -192,9 +192,10 @@ class BambuState:
 
         return entries
 
-    # Returns a frozenset of (attr, code, timestamp) keys for deduplication.
-    def GetHmsCodes(self) -> FrozenSet[Tuple[int, int, int]]:
-        return frozenset((e.attr, e.code, e.timestamp) for e in self.GetHmsEntries())
+    # Returns a frozenset of (attr, code) keys for deduplication.
+    # The timestamp is not included as transient codes reappear with a new timestamp every time.
+    def GetHmsCodes(self) -> FrozenSet[Tuple[int, int]]:
+        return frozenset((e.attr, e.code) for e in self.GetHmsEntries())
 
     # Formats an HMS (attr, code) pair into the canonical XXXX-XXXX-XXXX-XXXX string.
     @staticmethod
