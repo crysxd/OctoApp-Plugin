@@ -6,12 +6,38 @@ from octoapp.sentry import Sentry
 from octoapp.logging import LoggerLike
 
 
+# The attr of all HMS codes raised by the AI print inspection, 0C00-0300-XXXX-XXXX.
+_PRINT_INSPECTION_HMS_ATTR = 0x0C000300
+# "Inspecting the first layer: please wait a moment"
+_FIRST_LAYER_INSPECTION_RUNNING_HMS_CODE = 0x0003000B
+
+
 class BambuHmsEntry(NamedTuple):
     attr: int
     code: int
     timestamp: int
     description: Optional[str]
     is_filament_runout: bool
+
+    # Returns the code as used in Bambu's code tables: 16 digits for HMS codes, 8 digits for print errors.
+    # Entries created from print_error only use the upper halves of attr and code, see GetHmsEntries.
+    def GetBambuErrorCode(self) -> str:
+        if self._IsPrintError():
+            return f"{self.attr >> 16:04X}{self.code >> 16:04X}"
+        return f"{self.attr:08X}{self.code:08X}"
+
+    # HMS codes carry their severity in the upper half of code: 1 = fatal, 2 = serious, 3 = common, 4 = info.
+    # Returns True for common and info. Print errors have no severity and unknown values are treated as important.
+    # Findings of the AI print inspection are never low, Bambu reports possible spaghetti or extrusion failures as common.
+    def IsLowSeverity(self) -> bool:
+        if self._IsPrintError():
+            return False
+        if self.attr == _PRINT_INSPECTION_HMS_ATTR and self.code != _FIRST_LAYER_INSPECTION_RUNNING_HMS_CODE:
+            return False
+        return self.code >> 16 in (3, 4)
+
+    def _IsPrintError(self) -> bool:
+        return self.attr & 0xFFFF == 0 and self.code & 0xFFFF == 0
 
 
 # Known print_error codes (lower 16 bits of the print_error value).

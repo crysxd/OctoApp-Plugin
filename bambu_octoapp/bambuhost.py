@@ -24,6 +24,7 @@ from linux_host.logger import LoggerInit
 
 from .bambucloud import BambuCloud
 from .bambuclient import BambuClient
+from .bambuhmstable import BambuHmsTable
 from .bambustatetranslater import BambuStateTranslator
 from .bambuappstorage import BambuFirebaseIdentity
 
@@ -118,7 +119,8 @@ class BambuHost(IHostCommandHandler, IPopUpInvoker, IStateChangeHandler):
             OctoHttpRequest.SetLocalHttpProxyIsHttps(False)
 
             # Setup the state translator and notification handler
-            stateTranslator = BambuStateTranslator(TaggedLoggingAdapter(self.RawLogger, "BAMBUTRANSLATOR"))
+            hmsTable = BambuHmsTable(TaggedLoggingAdapter(self.RawLogger, "HMSTABLE"), localStorageDir)
+            stateTranslator = BambuStateTranslator(TaggedLoggingAdapter(self.RawLogger, "BAMBUTRANSLATOR"), hmsTable)
             self.NotificationHandler = NotificationsHandler(self.Logger, stateTranslator)
             self.NotificationHandler.SetBedCooldownThresholdTemp(self.Config.GetFloatRequired(Config.GeneralSection, Config.GeneralBedCooldownThresholdTempC, Config.GeneralBedCooldownThresholdTempCDefault))
             stateTranslator.SetNotificationHandler(self.NotificationHandler)

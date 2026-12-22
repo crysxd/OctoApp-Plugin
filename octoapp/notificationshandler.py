@@ -316,8 +316,11 @@ class NotificationsHandler(INotificationHandler):
 
     # Fired when a new HMS (Health Monitoring System) code appears on a Bambu printer.
     # This is sent as a custom notification and is not rate-limited like Gcode notifications.
-    def OnHmsNotification(self, message:str) -> None:
-        self._sendEvent(NotificationSender.EVENT_CUSTOM, { NotificationSender.STATE_CUSTOM_EVENT_MESSAGE: message })
+    def OnHmsNotification(self, message:str, detail:str) -> None:
+        self._sendEvent(NotificationSender.EVENT_CUSTOM, {
+            NotificationSender.STATE_CUSTOM_EVENT_MESSAGE: message,
+            NotificationSender.STATE_CUSTOM_EVENT_DETAIL: f"{self.NotificationSender.PrinterName}: {detail}",
+        })
 
 
     # Triggered by a Gcode command

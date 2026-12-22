@@ -2,16 +2,14 @@ import re
 import time
 from typing import Any, Dict, FrozenSet, Optional, Tuple
 
-import requests
-
 from octoapp.notificationshandler import NotificationsHandler
 from octoapp.printinfo import PrintInfoManager
 from octoapp.interfaces import IPrinterStateReporter
 from octoapp.logging import LoggerLike
-from octoapp.sentry import Sentry
 
 from .interfaces import IBambuStateTranslator
 from .bambuclient import BambuClient
+from .bambuhmstable import BambuHmsTable
 from .bambumodels import BambuHmsEntry, BambuState, BambuPrintErrors
 
 # This class is responsible for listening to the mqtt messages to fire off notifications
@@ -21,8 +19,9 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
     # Minimum time between two notifications for the same HMS code (attr, code).
     HmsRenotifyCooldownSec = 60 * 60
 
-    def __init__(self, logger:LoggerLike) -> None:
+    def __init__(self, logger:LoggerLike, hmsTable:BambuHmsTable) -> None:
         self.Logger = logger
+        self.HmsTable = hmsTable
         self.NotificationsHandler:NotificationsHandler = None #pyright: ignore[reportAttributeAccessIssue]
         self.LastState:Optional[str] = None
         # Tracks the HMS codes we've already sent a notification for.
@@ -35,8 +34,6 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         # Last time (monotonic seconds) we sent a notification for an HMS code, keyed by (attr, code).
         # Used to rate-limit codes that flap on and off while a print progresses.
         self._lastHmsNotificationTimeSec:Dict[Tuple[int, int], float] = {}
-        # Cached HMS index page content for description lookups.
-        self._hmsIndexPageCache:Optional[str] = None
 
 
     def SetNotificationHandler(self, notificationHandler:NotificationsHandler) -> None:
@@ -203,41 +200,31 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         self._notifiedHmsCodes = self._notifiedHmsCodes & bambuState.GetHmsCodes()
 
     def BambuOnHmsCode(self, entry:BambuHmsEntry) -> None:
-        codeStr = BambuState.FormatHmsCode(entry.attr, entry.code)
+        # Groups of four digits, XXXX-XXXX-XXXX-XXXX for HMS codes and XXXX-XXXX for print errors.
+        codeStr = "-".join(re.findall("....", entry.GetBambuErrorCode()))
         self.Logger.info(f"New HMS code detected: {codeStr} (filament_runout={entry.is_filament_runout})")
         if entry.is_filament_runout:
             self.NotificationsHandler.OnFilamentChange()
             return
-        message = self._FetchHmsDescription(codeStr, entry.description)
-        self.NotificationsHandler.OnHmsNotification(message)
+        if entry.IsLowSeverity():
+            # E.g. an open door or a finished AMS slot switch. The printer shows those, but they don't need the user's attention.
+            self.Logger.info(f"HMS code {codeStr} has a low severity -> skipping")
+            return
+        description = self.HmsTable.GetDescription(BambuClient.Get().PrinterSn, entry.GetBambuErrorCode()) or entry.description
+        (title, detail) = self._BuildHmsNotification(codeStr, description)
+        self.NotificationsHandler.OnHmsNotification(title, detail)
 
 
-    def _FetchHmsDescription(self, code:str, knownDescription:Optional[str]=None) -> str:
-        try:
-            indexPage = self._GetHmsIndexPage()
-            if indexPage:
-                urlCode = code.replace("-", "_").lower()
-                for block in indexPage.split("<blockquote>"):
-                    if urlCode in block.lower() or code.lower() in block.lower():
-                        match = re.search(r'<strong>HMS[^:]+:\s*(.*?)</strong>', block, re.IGNORECASE)
-                        if match:
-                            return f"Bambu HMS: {match.group(1).strip()}"
-        except Exception as e:
-            Sentry.ExceptionNoSend(f"Failed to fetch HMS description for {code}", e)
-        return f"Bambu HMS: {knownDescription or code}"
-
-
-    def _GetHmsIndexPage(self) -> str:
-        if self._hmsIndexPageCache is not None:
-            return self._hmsIndexPageCache
-        try:
-            r = requests.get("https://wiki.bambulab.com/en/hms/home", timeout=10)
-            if r.status_code == 200:
-                self._hmsIndexPageCache = r.text
-                return self._hmsIndexPageCache
-        except Exception as e:
-            Sentry.ExceptionNoSend("Failed to fetch HMS index page", e)
-        return ""
+    # Splits the description into a short title (the first sentence) and the remaining text.
+    # The code is always part of the notification, so the user can look it up.
+    @staticmethod
+    def _BuildHmsNotification(code:str, description:Optional[str]) -> Tuple[str, str]:
+        if not description:
+            return (f"Printer alert (HMS {code})", "Check the printer's screen for details")
+        parts = re.split(r"(?<=[.!?])\s+", description.strip(), maxsplit=1)
+        title = parts[0].rstrip(".")
+        codeText = f"HMS {code}"
+        return (title, f"{parts[1]} ({codeText})" if len(parts) > 1 else codeText)
 
 
     # TODO - Handlers
