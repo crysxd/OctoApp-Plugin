@@ -35,8 +35,8 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         # Last time (monotonic seconds) we sent a notification for an HMS code, keyed by (attr, code).
         # Used to rate-limit codes that flap on and off while a print progresses.
         self._lastHmsNotificationTimeSec:Dict[Tuple[int, int], float] = {}
-        # Cached HMS index page content for description lookups.
-        self._hmsIndexPageCache:Optional[str] = None
+        # Cached descriptions by error code, only set once they were loaded successfully.
+        self._hmsDescriptionsCache:Optional[Dict[str, str]] = None
 
 
     def SetNotificationHandler(self, notificationHandler:NotificationsHandler) -> None:
@@ -203,41 +203,61 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         self._notifiedHmsCodes = self._notifiedHmsCodes & bambuState.GetHmsCodes()
 
     def BambuOnHmsCode(self, entry:BambuHmsEntry) -> None:
-        codeStr = BambuState.FormatHmsCode(entry.attr, entry.code)
+        # Groups of four digits, XXXX-XXXX-XXXX-XXXX for HMS codes and XXXX-XXXX for print errors.
+        codeStr = "-".join(re.findall("....", entry.GetBambuErrorCode()))
         self.Logger.info(f"New HMS code detected: {codeStr} (filament_runout={entry.is_filament_runout})")
         if entry.is_filament_runout:
             self.NotificationsHandler.OnFilamentChange()
             return
-        message = self._FetchHmsDescription(codeStr, entry.description)
-        self.NotificationsHandler.OnHmsNotification(message)
+        description = self._GetHmsDescription(entry) or entry.description
+        (title, detail) = self._BuildHmsNotification(codeStr, description)
+        self.NotificationsHandler.OnHmsNotification(title, detail)
 
 
-    def _FetchHmsDescription(self, code:str, knownDescription:Optional[str]=None) -> str:
+    # Splits the description into a short title (the first sentence) and the remaining text.
+    # The code is always part of the notification, so the user can look it up.
+    @staticmethod
+    def _BuildHmsNotification(code:str, description:Optional[str]) -> Tuple[str, str]:
+        if not description:
+            return (f"Printer alert (HMS {code})", "Check the printer's screen for details")
+        parts = re.split(r"(?<=[.!?])\s+", description.strip(), maxsplit=1)
+        title = parts[0].rstrip(".")
+        codeText = f"HMS {code}"
+        return (title, f"{parts[1]} ({codeText})" if len(parts) > 1 else codeText)
+
+
+    # Returns the official description of the code or None if there is none.
+    def _GetHmsDescription(self, entry:BambuHmsEntry) -> Optional[str]:
         try:
-            indexPage = self._GetHmsIndexPage()
-            if indexPage:
-                urlCode = code.replace("-", "_").lower()
-                for block in indexPage.split("<blockquote>"):
-                    if urlCode in block.lower() or code.lower() in block.lower():
-                        match = re.search(r'<strong>HMS[^:]+:\s*(.*?)</strong>', block, re.IGNORECASE)
-                        if match:
-                            return f"Bambu HMS: {match.group(1).strip()}"
+            return self._GetHmsDescriptions().get(entry.GetBambuErrorCode())
         except Exception as e:
-            Sentry.ExceptionNoSend(f"Failed to fetch HMS description for {code}", e)
-        return f"Bambu HMS: {knownDescription or code}"
+            Sentry.ExceptionNoSend("Failed to look up HMS description", e)
+        return None
 
 
-    def _GetHmsIndexPage(self) -> str:
-        if self._hmsIndexPageCache is not None:
-            return self._hmsIndexPageCache
-        try:
-            r = requests.get("https://wiki.bambulab.com/en/hms/home", timeout=10)
-            if r.status_code == 200:
-                self._hmsIndexPageCache = r.text
-                return self._hmsIndexPageCache
-        except Exception as e:
-            Sentry.ExceptionNoSend("Failed to fetch HMS index page", e)
-        return ""
+    # Returns Bambu's official code table, the same one Bambu Studio uses.
+    # The wiki's HMS page can't be used, it loads the codes with JavaScript.
+    def _GetHmsDescriptions(self) -> Dict[str, str]:
+        if self._hmsDescriptionsCache is not None:
+            return self._hmsDescriptionsCache
+        # The first three characters of the serial number identify the printer model. Many codes are only listed for the model
+        # they apply to, e.g. the H2D door sensors. The table without a model is the fallback for models Bambu doesn't list.
+        modelId = BambuClient.Get().PrinterSn[:3].upper()
+        for params in ({"lang": "en", "d": modelId}, {"lang": "en"}):
+            r = requests.get("https://e.bambulab.com/query.php", params=params, timeout=10)
+            r.raise_for_status()
+            data = r.json().get("data") or {}
+            descriptions:Dict[str, str] = {}
+            for table in ("device_hms", "device_error"):
+                for item in (data.get(table) or {}).get("en") or []:
+                    text = (item.get("intro") or "").strip()
+                    if text:
+                        descriptions[item["ecode"].upper()] = text
+            if descriptions:
+                self._hmsDescriptionsCache = descriptions
+                return descriptions
+            self.Logger.warning(f"No HMS descriptions available for {params}")
+        return {}
 
 
     # TODO - Handlers

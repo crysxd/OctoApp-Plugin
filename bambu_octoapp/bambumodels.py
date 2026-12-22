@@ -13,6 +13,13 @@ class BambuHmsEntry(NamedTuple):
     description: Optional[str]
     is_filament_runout: bool
 
+    # Returns the code as used in Bambu's code tables: 16 digits for HMS codes, 8 digits for print errors.
+    # Entries created from print_error only use the upper halves of attr and code, see GetHmsEntries.
+    def GetBambuErrorCode(self) -> str:
+        if self.attr & 0xFFFF == 0 and self.code & 0xFFFF == 0:
+            return f"{self.attr >> 16:04X}{self.code >> 16:04X}"
+        return f"{self.attr:08X}{self.code:08X}"
+
 
 # Known print_error codes (lower 16 bits of the print_error value).
 _KNOWN_PRINT_ERRORS: Dict[int, str] = {
