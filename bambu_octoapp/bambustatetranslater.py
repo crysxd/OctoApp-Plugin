@@ -1,19 +1,15 @@
-import json
-import os
 import re
 import time
 from typing import Any, Dict, FrozenSet, Optional, Tuple
-
-import requests
 
 from octoapp.notificationshandler import NotificationsHandler
 from octoapp.printinfo import PrintInfoManager
 from octoapp.interfaces import IPrinterStateReporter
 from octoapp.logging import LoggerLike
-from octoapp.sentry import Sentry
 
 from .interfaces import IBambuStateTranslator
 from .bambuclient import BambuClient
+from .bambuhmstable import BambuHmsTable
 from .bambumodels import BambuHmsEntry, BambuState, BambuPrintErrors
 
 # This class is responsible for listening to the mqtt messages to fire off notifications
@@ -23,11 +19,9 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
     # Minimum time between two notifications for the same HMS code (attr, code).
     HmsRenotifyCooldownSec = 60 * 60
 
-    # How long the downloaded HMS descriptions are used before they are downloaded again.
-    HmsDescriptionsMaxAgeSec = 30 * 24 * 60 * 60
-
-    def __init__(self, logger:LoggerLike, localStorageDir:str) -> None:
+    def __init__(self, logger:LoggerLike, hmsTable:BambuHmsTable) -> None:
         self.Logger = logger
+        self.HmsTable = hmsTable
         self.NotificationsHandler:NotificationsHandler = None #pyright: ignore[reportAttributeAccessIssue]
         self.LastState:Optional[str] = None
         # Tracks the HMS codes we've already sent a notification for.
@@ -40,10 +34,6 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         # Last time (monotonic seconds) we sent a notification for an HMS code, keyed by (attr, code).
         # Used to rate-limit codes that flap on and off while a print progresses.
         self._lastHmsNotificationTimeSec:Dict[Tuple[int, int], float] = {}
-        # Caches the descriptions by error code on disk, so they survive restarts.
-        self._hmsDescriptionsFilePath = os.path.join(localStorageDir, "bambu_hms_descriptions.json")
-        # The content of the cache file, None until it was loaded.
-        self._hmsDescriptionsCache:Optional[Dict[str, Any]] = None
 
 
     def SetNotificationHandler(self, notificationHandler:NotificationsHandler) -> None:
@@ -216,7 +206,11 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         if entry.is_filament_runout:
             self.NotificationsHandler.OnFilamentChange()
             return
-        description = self._GetHmsDescription(entry) or entry.description
+        if entry.IsLowSeverity():
+            # E.g. an open door or a finished AMS slot switch. The printer shows those, but they don't need the user's attention.
+            self.Logger.info(f"HMS code {codeStr} has a low severity -> skipping")
+            return
+        description = self.HmsTable.GetDescription(BambuClient.Get().PrinterSn, entry.GetBambuErrorCode()) or entry.description
         (title, detail) = self._BuildHmsNotification(codeStr, description)
         self.NotificationsHandler.OnHmsNotification(title, detail)
 
@@ -231,82 +225,6 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
         title = parts[0].rstrip(".")
         codeText = f"HMS {code}"
         return (title, f"{parts[1]} ({codeText})" if len(parts) > 1 else codeText)
-
-
-    # Returns the official description of the code or None if there is none.
-    def _GetHmsDescription(self, entry:BambuHmsEntry) -> Optional[str]:
-        try:
-            return self._GetHmsDescriptions().get(entry.GetBambuErrorCode())
-        except Exception as e:
-            Sentry.ExceptionNoSend("Failed to look up HMS description", e)
-        return None
-
-
-    # Returns Bambu's descriptions by error code, cached for HmsDescriptionsMaxAgeSec.
-    def _GetHmsDescriptions(self) -> Dict[str, str]:
-        # The first three characters of the serial number identify the printer model.
-        modelId = BambuClient.Get().PrinterSn[:3].upper()
-        if self._hmsDescriptionsCache is None:
-            self._hmsDescriptionsCache = self._LoadHmsDescriptionsFile()
-        cache = self._hmsDescriptionsCache
-        isUsable = cache.get("ModelId") == modelId
-        if isUsable and 0 <= time.time() - cache["TimeSec"] < self.HmsDescriptionsMaxAgeSec:
-            return cache["Descriptions"]
-
-        try:
-            descriptions = self._DownloadHmsDescriptions(modelId)
-        except Exception as e:
-            Sentry.ExceptionNoSend("Failed to download HMS descriptions", e)
-            descriptions = {}
-        if not descriptions:
-            # Outdated descriptions are better than none.
-            return cache["Descriptions"] if isUsable else {}
-
-        self._hmsDescriptionsCache = {"ModelId": modelId, "TimeSec": time.time(), "Descriptions": descriptions}
-        self._SaveHmsDescriptionsFile(self._hmsDescriptionsCache)
-        return descriptions
-
-
-    # Downloads Bambu's official code table, the same one Bambu Studio uses.
-    # The wiki's HMS page can't be used, it loads the codes with JavaScript.
-    def _DownloadHmsDescriptions(self, modelId:str) -> Dict[str, str]:
-        # Many codes are only listed for the model they apply to, e.g. the H2D door sensors.
-        # The table without a model is the fallback for models Bambu doesn't list.
-        for params in ({"lang": "en", "d": modelId}, {"lang": "en"}):
-            r = requests.get("https://e.bambulab.com/query.php", params=params, timeout=10)
-            r.raise_for_status()
-            data = r.json().get("data") or {}
-            descriptions:Dict[str, str] = {}
-            for table in ("device_hms", "device_error"):
-                for item in (data.get(table) or {}).get("en") or []:
-                    text = (item.get("intro") or "").strip()
-                    if text:
-                        descriptions[item["ecode"].upper()] = text
-            if descriptions:
-                return descriptions
-            self.Logger.warning(f"No HMS descriptions available for {params}")
-        return {}
-
-
-    # Returns the content of the cache file or an empty dict if there is no valid file.
-    def _LoadHmsDescriptionsFile(self) -> Dict[str, Any]:
-        try:
-            if os.path.exists(self._hmsDescriptionsFilePath):
-                with open(self._hmsDescriptionsFilePath, encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data["ModelId"], str) and isinstance(data["TimeSec"], (int, float)) and isinstance(data["Descriptions"], dict):
-                    return data
-        except Exception as e:
-            Sentry.ExceptionNoSend("Failed to load HMS descriptions file", e)
-        return {}
-
-
-    def _SaveHmsDescriptionsFile(self, data:Dict[str, Any]) -> None:
-        try:
-            with open(self._hmsDescriptionsFilePath, "w", encoding="utf-8") as f:
-                json.dump(data, f)
-        except Exception as e:
-            Sentry.ExceptionNoSend("Failed to save HMS descriptions file", e)
 
 
     # TODO - Handlers
