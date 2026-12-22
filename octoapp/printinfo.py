@@ -226,6 +226,14 @@ class PrintInfoManager:
             self.Logger.error(f"Exception in PrintContextTracker.ClearAllPrintInfos: {e}")
 
 
+    # Clears all print infos on disk and the one in memory, so the next print always gets a new print info and print id.
+    # The print cookie is the same if a file is printed again, so GetPrintInfo would otherwise return the info of the last print.
+    # Only use this when a new print starts. ClearAllPrintInfos can be called late by a retried notification, when the next print is already running.
+    def ResetForNewPrint(self) -> None:
+        self.CurrentContext = None
+        self.ClearAllPrintInfos()
+
+
     # Creates a new Print Info and returns it.
     # This will always return a new PrintInfo, even if it fails to write to disk.
     def CreateNewPrintInfo(self, printCookie:str, printId:str) -> PrintInfo:
