@@ -118,7 +118,7 @@ class BambuHost(IHostCommandHandler, IPopUpInvoker, IStateChangeHandler):
             OctoHttpRequest.SetLocalHttpProxyIsHttps(False)
 
             # Setup the state translator and notification handler
-            stateTranslator = BambuStateTranslator(TaggedLoggingAdapter(self.RawLogger, "BAMBUTRANSLATOR"))
+            stateTranslator = BambuStateTranslator(TaggedLoggingAdapter(self.RawLogger, "BAMBUTRANSLATOR"), localStorageDir)
             self.NotificationHandler = NotificationsHandler(self.Logger, stateTranslator)
             self.NotificationHandler.SetBedCooldownThresholdTemp(self.Config.GetFloatRequired(Config.GeneralSection, Config.GeneralBedCooldownThresholdTempC, Config.GeneralBedCooldownThresholdTempCDefault))
             stateTranslator.SetNotificationHandler(self.NotificationHandler)
