@@ -61,6 +61,7 @@ class NotificationsHandler(INotificationHandler):
         self.PingTimerHoursReported = 0
         self.HasSendFirstLayerDoneMessage = False
         self.HasSendThirdLayerDoneMessage = False
+        self.LastReportedLayer:Optional[int] = None
         self.zOffsetLowestSeenMM = 1337.0
         self.zOffsetNotAtLowestCount = 0
         self.zOffsetHasSeenPositiveExtrude = False
@@ -89,6 +90,7 @@ class NotificationsHandler(INotificationHandler):
         self.PingTimerHoursReported = 0
         self.HasSendFirstLayerDoneMessage = False
         self.HasSendThirdLayerDoneMessage = False
+        self.LastReportedLayer = None
         self.FirstLayerDoneSince = 0.0
         self.ThirdLayerDoneSince = 0.0
         # The following values are used to figure out when the first layer is done.
@@ -507,6 +509,38 @@ class NotificationsHandler(INotificationHandler):
      # Fired when the third layer is completed
     def OnThirdLayerDone(self):
         self._sendEvent(NotificationSender.EVENT_THIRD_LAYER_DONE)
+
+
+    # Called with the layer the printer is currently printing, starting at 1 for the first layer.
+    # This is only for platforms where the printer reports the layer (Bambu and Elegoo). OctoPrint and Moonraker find
+    # the layer changes in the gcode file and call OnFirstLayerDone and OnThirdLayerDone directly.
+    #
+    # Note this is called for every status update, so this logic must be fast!
+    #
+    def OnCurrentLayerUpdate(self, currentLayer:Optional[int]) -> None:
+        if currentLayer is None:
+            return
+
+        previousLayer = self.LastReportedLayer
+        self.LastReportedLayer = currentLayer
+
+        # We only report a layer if we saw the change. If this is the first layer we see, we might have been started in the
+        # middle of the print, or the printer might still report the last layer of the previous print.
+        if previousLayer is None:
+            return
+
+        # The layer only goes down if the printer still reported the previous print, so this is the start of the new print.
+        if currentLayer < previousLayer:
+            previousLayer = 0
+
+        # A layer is done when the printer starts the next one.
+        if self.HasSendFirstLayerDoneMessage is False and previousLayer <= 1 < currentLayer:
+            self.HasSendFirstLayerDoneMessage = True
+            self.OnFirstLayerDone()
+        if self.HasSendThirdLayerDoneMessage is False and previousLayer <= 3 < currentLayer:
+            self.HasSendThirdLayerDoneMessage = True
+            self.OnThirdLayerDone()
+
 
      # Fired when the printer needs user interaction to continue
     def OnBeep(self):

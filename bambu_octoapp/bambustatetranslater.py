@@ -109,6 +109,9 @@ class BambuStateTranslator(IPrinterStateReporter, IBambuStateTranslator):
                 # So we will not send any progress updates in these states, until the state is "RUNNING" and the progress should reset to 0.
                 if bambuState.IsPrepareOrSlicing() is False:
                     self.BambuOnPrintProgress(bambuState)
+            # The same is true for the layer.
+            if bambuState.IsPrepareOrSlicing() is False and bambuState.layer_num is not None:
+                self.NotificationsHandler.OnCurrentLayerUpdate(int(bambuState.layer_num))
 
         # Handle HMS (Health Monitoring System) codes.
         # Check whenever hms or print_error appears in the message — partial updates may omit both.
