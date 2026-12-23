@@ -292,7 +292,7 @@ class NotificationsHandler(INotificationHandler):
         # This is important for Moonraker, because there's no way to differentiate between prints beyond the filename.
         # So we have to use the file name, so we can still restore will work.
         # But in the case of printing the same print back to back, the print cookie will be the same.
-        PrintInfoManager.Get().ClearAllPrintInfos()
+        PrintInfoManager.Get().ResetForNewPrint()
 
         # This will reset the class for this new print and create the print info.
         self._RecoverOrRestForNewPrint(printCookie)
