@@ -93,6 +93,9 @@ class ElegooCc2StateTranslator(IPrinterStateReporter, IStateTranslator):
         if not isFirstFullSyncResponse and self.NotificationsHandler.IsTrackingPrint():
             if pState.Progress is not None:
                 self.OnPrintProgress(pState)
+            # The printer can still report the layer of the last print while it's preparing the next one.
+            if pState.IsPrepareOrSlicing() is False:
+                self.NotificationsHandler.OnCurrentLayerUpdate(pState.CurrentLayer)
 
 
     def OnStart(self, printerState:PrinterState) -> None:
