@@ -14,6 +14,7 @@ from Crypto.Cipher import AES
 from .logging import LoggerLike
 from .appsstorage import AppInstance
 from .appsstorage import AppStoragePlatformHelper
+from .companionstatus import CompanionError, CompanionStatus
 
 
 def sha256_urlsafe_base64(data: bytes) -> str:
@@ -38,6 +39,11 @@ class FirebaseIdentityProvider:
     @abstractmethod
     def GetPrinterId(self) -> str:
         raise NotImplementedError()
+
+    # The id used to report an error. The regular id can depend on values that are only known while the printer is
+    # connected, platforms can return the last known id instead so connection errors can be reported.
+    def GetPrinterIdForErrorReport(self) -> str:
+        return self.GetPrinterId()
 
     # Shared encryption key (base64). Must match the value the mobile app computes
     # independently.
@@ -64,11 +70,21 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
     # it can be long.
     AppsCacheTtlSec = 3600
 
+    # Used instead if we can't decrypt any registration. An app that registers again keeps its key, so the probe
+    # doesn't notice when this is fixed.
+    AppsUnreadableCacheTtlSec = 300
+
     # How often we ask Firebase for the key set only. A new registration or a new live activity token
     # always appears as a new key, because the key is a hash of the instance id and the FCM token, so
     # this is what decides how quickly those get picked up. A shallow read returns "true" in place of
     # every value, so it is a small fraction of the size of a full read.
     AppsProbeIntervalSec = 120
+
+    # How often we announce our presence if nothing changes.
+    PresenceIntervalSec = 1800
+
+    # How long we wait before announcing a changed error, so short interruptions don't cause any writes.
+    PresenceErrorSettleSec = 10
 
     def __init__(self, logger: LoggerLike, pluginVersion: str, identityProvider: FirebaseIdentityProvider):
         self.PluginVersion = pluginVersion
@@ -80,6 +96,9 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
         self._AppsCacheAt = 0.0
         self._AppsCacheKeys: Set[str] = set()
         self._AppsProbedAt = 0.0
+        self._ErrorChangedEvent = threading.Event()
+        self._AnnouncedErrorCode: Optional[str] = None
+        CompanionStatus.Get().SetChangeListener(self._ErrorChangedEvent.set)
         self._ContinuouslyAnnouncePresence()
         self._RegisterLastWillHandler()
 
@@ -92,7 +111,7 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
 
     def _SendLastWillInactive(self):
         try:
-            printerId = self.IdentityProvider.GetPrinterId()
+            printerId = self._GetPresencePrinterId(CompanionStatus.Get().GetError())
             url = f"{self.PresenceDatabaseUrl}/{printerId}.json?print=silent"
             data = {
                 "active": "false",
@@ -118,7 +137,7 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
         while True:
             try:
                 self._AnnouncePresence()
-                time.sleep(1800)
+                self._WaitForNextAnnouncement()
             except PrinterIdUnavailableException as e:
                 self.Logger.error(f"Cannot announce presence: {str(e)}")
                 time.sleep(5)
@@ -126,20 +145,46 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
                 self.Logger.error(f"Failed to announce presence: {str(e)}")
                 time.sleep(60)
 
+    # Blocks until the regular interval passed or there's a different error to announce.
+    def _WaitForNextAnnouncement(self):
+        nextAnnouncementAt = time.monotonic() + self.PresenceIntervalSec
+        while True:
+            remainingSec = nextAnnouncementAt - time.monotonic()
+            if remainingSec <= 0 or not self._ErrorChangedEvent.wait(remainingSec):
+                return
+            time.sleep(self.PresenceErrorSettleSec)
+            self._ErrorChangedEvent.clear()
+            # Compare after clearing the event, so a change from now on wakes us up again.
+            error = CompanionStatus.Get().GetError()
+            if (error.Code if error is not None else None) != self._AnnouncedErrorCode:
+                return
+
+    def _GetPresencePrinterId(self, error: Optional[CompanionError]) -> str:
+        if error is not None:
+            return self.IdentityProvider.GetPrinterIdForErrorReport()
+        return self.IdentityProvider.GetPrinterId()
+
     def _AnnouncePresence(self):
-        printerId = self.IdentityProvider.GetPrinterId()
+        error = CompanionStatus.Get().GetError()
+        printerId = self._GetPresencePrinterId(error)
         url = f"{self.PresenceDatabaseUrl}/{printerId}.json?print=silent"
-        data = {
+        # "active" only says that we are running. It must stay true if there's an error, apps that don't know about
+        # the error field would tell the user to start the plugin otherwise.
+        data: Dict[str, Any] = {
             "active": "true",
             "lastSeen": int(time.time()),
             "version": self.PluginVersion,
         }
+        # This replaces the entire record, so leaving the field out removes an old error.
+        if error is not None:
+            data["error"] = error.ToDict()
         resp = requests.put(url, json=data, timeout=10)
 
         if resp.status_code > 299:
             self.Logger.error(f"Failed to announce presence: {resp.status_code} {resp.text}")
         else:
-            self.Logger.info(f"Announced presence for printer {printerId}")
+            self._AnnouncedErrorCode = error.Code if error is not None else None
+            self.Logger.info(f"Announced presence for printer {printerId} (error: {self._AnnouncedErrorCode})")
 
     def GetAllApps(self) -> List[AppInstance]:
         now = time.time()
@@ -147,9 +192,10 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
             cached = self._AppsCache
             knownKeys = self._AppsCacheKeys
             cacheAge = now - self._AppsCacheAt
+            cacheTtlSec = self.AppsUnreadableCacheTtlSec if len(knownKeys) > 0 and not cached else self.AppsCacheTtlSec
             probeAge = now - self._AppsProbedAt
 
-        if cached is not None and cacheAge < self.AppsCacheTtlSec:
+        if cached is not None and cacheAge < cacheTtlSec:
             if probeAge < self.AppsProbeIntervalSec:
                 return list(cached)
 
@@ -226,16 +272,25 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
         if data is None:
             # No node for this printer, so no apps are registered. That is a valid result and safe
             # to cache, unlike a request failure.
+            CompanionStatus.Get().OnRegistrationsLoaded(total=0, unreadable=0)
             return [], set()
 
         apps: List[AppInstance] = []
+        unreadable = 0
         for appId, encryptedAppJson in data.items():
             try:
                 decryptedJson = self._DecryptAppInstance(appId, encryptedAppJson)
+            except Exception as e:
+                unreadable += 1
+                self.Logger.error(f"Failed to decrypt app {appId}: {str(e)}")
+                continue
+            try:
                 appInstance = AppInstance.FromDict(decryptedJson, databaseId=appId)
                 apps.append(appInstance)
             except Exception as e:
-                self.Logger.error(f"Failed to decrypt or parse app {appId}: {str(e)}")
+                self.Logger.error(f"Failed to parse app {appId}: {str(e)}")
+
+        CompanionStatus.Get().OnRegistrationsLoaded(total=len(data), unreadable=unreadable)
 
         # Track every key we saw, including ones we failed to decrypt, so a broken record does not
         # look like a change on every probe and trigger a full reload each time.

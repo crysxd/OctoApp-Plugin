@@ -96,7 +96,7 @@ class ElegooCc2Host(IHostCommandHandler, IPopUpInvoker, IStateChangeHandler):
             ElegooCc2Client.Init(TaggedLoggingAdapter(self.RawLogger, "CLIENT"), self.Config, printerId, pluginVersionStr, stateTranslator, ElegooCc2FileManager.Get())
 
             # Init app storage so the NotificationSender can fetch push tokens from Firebase.
-            AppStorageHelper.Init(TaggedLoggingAdapter(self.RawLogger, "APPS"), FirebaseAppStorage(TaggedLoggingAdapter(self.RawLogger, "DATABASE"), pluginVersionStr, ElegooCc2FirebaseIdentity(TaggedLoggingAdapter(self.RawLogger, "IDENTITY"))))
+            AppStorageHelper.Init(TaggedLoggingAdapter(self.RawLogger, "APPS"), FirebaseAppStorage(TaggedLoggingAdapter(self.RawLogger, "DATABASE"), pluginVersionStr, ElegooCc2FirebaseIdentity(TaggedLoggingAdapter(self.RawLogger, "IDENTITY"), self.Config)))
 
             # Now start the main runner! This blocks while the client maintains the printer connection.
             ElegooCc2Client.Get().RunBlocking()

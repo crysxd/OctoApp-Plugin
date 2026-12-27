@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from octoapp.compat import Compat
 from octoapp.logging import LoggerLike
+from octoapp.companionstatus import CompanionError, CompanionStatus
 from octoapp.sentry import Sentry
 from octoapp.repeattimer import RepeatTimer
 from octoapp.websocketimpl import Client
@@ -384,6 +385,7 @@ class ElegooClient:
         self.ConsecutivelyFailedConnectionAttempts = 0
         self.ConsecutivelyFailedConnectionAttemptsSinceSearch = 0
         self.LastConnectionFailedDueToTooManyClients = False
+        CompanionStatus.Get().OnPrinterConnected()
 
         # On connect, we need to request the status and attributes.
         # Important, we can't wait for for the response or will deadlock.
@@ -422,9 +424,13 @@ class ElegooClient:
         msg = str(e)
         if msg.lower().find("too many client") >= 0:
             self.LastConnectionFailedDueToTooManyClients = True
+            CompanionStatus.Get().OnPrinterConnectionFailed(CompanionError.CodeTooManyClients)
             self.Logger.warning("Elegoo printer connection failed due to too many already connected clients.")
         else:
             self.LastConnectionFailedDueToTooManyClients = False
+            # If we are connected this is just the connection being lost.
+            if self.WebSocketConnected is False:
+                CompanionStatus.Get().OnPrinterConnectionFailed(CompanionError.CodePrinterUnreachable, isGuess=True)
             Sentry.OnException("Elegoo printer websocket error.", e)
 
 
