@@ -98,6 +98,7 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
         self._AppsProbedAt = 0.0
         self._ErrorChangedEvent = threading.Event()
         self._AnnouncedErrorCode: Optional[str] = None
+        self._AnnouncedPrinterId: Optional[str] = None
         CompanionStatus.Get().SetChangeListener(self._ErrorChangedEvent.set)
         self._ContinuouslyAnnouncePresence()
         self._RegisterLastWillHandler()
@@ -145,7 +146,7 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
                 self.Logger.error(f"Failed to announce presence: {str(e)}")
                 time.sleep(60)
 
-    # Blocks until the regular interval passed or there's a different error to announce.
+    # Blocks until the regular interval passed or there's a different error or printer id to announce.
     def _WaitForNextAnnouncement(self):
         nextAnnouncementAt = time.monotonic() + self.PresenceIntervalSec
         while True:
@@ -158,6 +159,12 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
             error = CompanionStatus.Get().GetError()
             if (error.Code if error is not None else None) != self._AnnouncedErrorCode:
                 return
+            try:
+                if self._GetPresencePrinterId(error) != self._AnnouncedPrinterId:
+                    return
+            except PrinterIdUnavailableException:
+                # Nothing to announce until we know the id again.
+                pass
 
     def _GetPresencePrinterId(self, error: Optional[CompanionError]) -> str:
         if error is not None:
@@ -167,6 +174,9 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
     def _AnnouncePresence(self):
         error = CompanionStatus.Get().GetError()
         printerId = self._GetPresencePrinterId(error)
+        if self._AnnouncedPrinterId is not None and self._AnnouncedPrinterId != printerId:
+            # The cached apps belong to the previous id.
+            self._InvalidateAppsCache()
         url = f"{self.PresenceDatabaseUrl}/{printerId}.json?print=silent"
         # "active" only says that we are running. It must stay true if there's an error, apps that don't know about
         # the error field would tell the user to start the plugin otherwise.
@@ -184,6 +194,7 @@ class FirebaseAppStorage(AppStoragePlatformHelper):
             self.Logger.error(f"Failed to announce presence: {resp.status_code} {resp.text}")
         else:
             self._AnnouncedErrorCode = error.Code if error is not None else None
+            self._AnnouncedPrinterId = printerId
             self.Logger.info(f"Announced presence for printer {printerId} (error: {self._AnnouncedErrorCode})")
 
     def GetAllApps(self) -> List[AppInstance]:

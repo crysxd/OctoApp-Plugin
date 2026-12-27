@@ -12,6 +12,7 @@ from octoapp.sentry import Sentry
 from octoapp.logging import LoggerLike
 from octoapp.companionstatus import CompanionError, CompanionStatus
 
+from linux_host.bambucert import BambuCert
 from linux_host.config import Config
 from linux_host.networksearch import NetworkSearch
 
@@ -276,6 +277,8 @@ class BambuClient:
         if c is None:
             self.Logger.error("BambuClient _OnConnect called but client is None.")
             return
+        if not reason_code.is_failure:
+            self._UpdatePrinterSnFromPrinter(c)
         # After connect, we try to subscribe to the report feed.
         # We must do this before anything else, otherwise we won't get responses for things like
         # the full state sync. The result of the subscribe will be reported to _OnSubscribe
@@ -287,6 +290,22 @@ class BambuClient:
             # If we can't sub, disconnect, since we can't do anything.
             self.Logger.warning(f"Failed to subscribe to the MQTT subscription using the serial number '{self.PrinterSn}'. Result: {result}. Disconnecting.")
             c.disconnect()
+
+
+    # We always prefer the serial number reported by the printer over the configured one. Some printers, ex. the P2S, accept a
+    # subscription with any serial number, so we would never get any data and also use a different id than the mobile app.
+    # This must only be called if the printer accepted our access code, otherwise this might be a different printer using an old IP.
+    def _UpdatePrinterSnFromPrinter(self, client:mqtt.Client) -> None:
+        context = self.CurrentConnectionContext
+        if context is None or context.IsCloud:
+            return
+        reportedSn = BambuCert.GetSerialNumber(client)
+        if reportedSn is None or reportedSn == self.PrinterSn:
+            return
+        self.Logger.warning(f"The configured serial number '{self.PrinterSn}' doesn't match the printer. Updating the config and using '{reportedSn}'.")
+        self.PrinterSn = reportedSn
+        self.Config.SetStr(Config.SectionBambu, Config.BambuPrinterSn, reportedSn)
+        CompanionStatus.Get().OnPrinterIdChanged()
 
 
     # Fired when the MQTT connection is lost

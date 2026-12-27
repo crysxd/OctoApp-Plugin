@@ -71,7 +71,7 @@ class CompanionStatus:
         self._ChangeListener:Optional[Callable[[], None]] = None
 
 
-    # Sets the function called when the error might have changed. It must not block.
+    # Sets the function called when the error or the printer id might have changed. It must not block.
     def SetChangeListener(self, listener:Callable[[], None]) -> None:
         self._ChangeListener = listener
 
@@ -131,6 +131,11 @@ class CompanionStatus:
             changed = hasError != (self._RegistrationError is not None)
             self._RegistrationError = CompanionError(CompanionError.CodeRegistrationUnreadable) if hasError else None
         self._NotifyIfChanged(changed)
+
+
+    # Call if the id used to identify the printer changed while the companion is running.
+    def OnPrinterIdChanged(self) -> None:
+        self._NotifyIfChanged(True)
 
 
     def _NotifyIfChanged(self, changed:bool) -> None:

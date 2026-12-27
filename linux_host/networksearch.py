@@ -15,6 +15,8 @@ from octoapp.websocketimpl import Client
 from octoapp.interfaces import IWebSocketClient, WebSocketOpCode
 from octoapp.logging import LoggerLike
 
+from .bambucert import BambuCert
+
 # A helper class that's the result of a network search.
 class ElegooNetworkSearchResult:
     def __init__(self, ip:str, tooManyClients:bool, mainboardMac:Optional[str]) -> None:
@@ -183,9 +185,14 @@ class NetworkSearch:
                 logger.debug(f"Bambu {ipOrHostname} connected.")
                 userdata["IsAuthorized"] = True
 
+                # Prefer the serial number reported by the printer, the given one might be wrong.
+                # The access code was accepted, so we know it's the correct printer.
+                sn = BambuCert.GetSerialNumber(client) or printerSn
+                userdata["PrinterSn"] = sn
+
                 # Try to sub, to make sure the SN is correct.
                 # For most bambu printers, the socket will disconnect if this fails, it doesn't bother to send the sub failed message.
-                (result, mid) = client.subscribe(f"device/{printerSn}/report")
+                (result, mid) = client.subscribe(f"device/{sn}/report")
                 if result != mqtt.MQTT_ERR_SUCCESS or mid is None:
                     logger.debug(f"Bambu {ipOrHostname} failed to send subscribe request.")
                     client.disconnect()
@@ -210,7 +217,7 @@ class NetworkSearch:
                         userdata["SnSubSuccess"] = True
                         logger.debug(f"Bambu {ipOrHostname} Sub success.")
                         # Push the message to get the full state, this is needed on teh P1 and A1
-                        client.publish(f"device/{printerSn}/request", json.dumps( { "pushing": {"sequence_id": "0", "command": "pushall"}}))
+                        client.publish(f"device/{userdata['PrinterSn']}/request", json.dumps( { "pushing": {"sequence_id": "0", "command": "pushall"}}))
                         # Check if we are done, this will disconnect if we are.
                         NetworkSearch._BambuConnectionDone(userdata, client)
 
