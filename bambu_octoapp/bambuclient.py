@@ -10,7 +10,9 @@ import paho.mqtt.client as mqtt
 
 from octoapp.sentry import Sentry
 from octoapp.logging import LoggerLike
+from octoapp.companionstatus import CompanionError, CompanionStatus
 
+from linux_host.bambucert import BambuCert
 from linux_host.config import Config
 from linux_host.networksearch import NetworkSearch
 
@@ -58,6 +60,8 @@ class BambuClient:
         self.HasDoneFirstFullStateSync = False
         self.ReportSubscribeMid = None
         self.IsPendingSubscribe = False
+        # Set if the printer refused the last connection. If it's just closed instead, we only know that something is wrong.
+        self.ConnectRefusedReason:Optional[str] = None
         self._CleanupStateOnDisconnect()
 
         # This is used to wake up the connection thread if it's sleeping.
@@ -189,6 +193,7 @@ class BambuClient:
                 # This will run forever, including handling reconnects and such.
                 self.Client.loop_forever()
             except Exception as e:
+                CompanionStatus.Get().OnPrinterConnectionFailed(CompanionError.CodePrinterUnreachable, isGuess=True)
                 if isinstance(e, ConnectionRefusedError):
                     # This means there was no open socket at the given IP and port.
                     # This happens when the printer is offline, so we only need to log sometimes.
@@ -266,11 +271,14 @@ class BambuClient:
 
     # Fired when the MQTT connection is made.
     def _OnConnect(self, client:mqtt.Client, userdata:Any, flags:Any, reason_code:Any, properties:Any) -> None:
+        self.ConnectRefusedReason = reason_code.getName() if reason_code.is_failure else None
         self.Logger.info("Connection to the Bambu printer established! - Subscribing to the report subscription.")
         c = self.Client
         if c is None:
             self.Logger.error("BambuClient _OnConnect called but client is None.")
             return
+        if not reason_code.is_failure:
+            self._UpdatePrinterSnFromPrinter(c)
         # After connect, we try to subscribe to the report feed.
         # We must do this before anything else, otherwise we won't get responses for things like
         # the full state sync. The result of the subscribe will be reported to _OnSubscribe
@@ -284,11 +292,30 @@ class BambuClient:
             c.disconnect()
 
 
+    # We always prefer the serial number reported by the printer over the configured one. Some printers, ex. the P2S, accept a
+    # subscription with any serial number, so we would never get any data and also use a different id than the mobile app.
+    # This must only be called if the printer accepted our access code, otherwise this might be a different printer using an old IP.
+    def _UpdatePrinterSnFromPrinter(self, client:mqtt.Client) -> None:
+        context = self.CurrentConnectionContext
+        if context is None or context.IsCloud:
+            return
+        reportedSn = BambuCert.GetSerialNumber(client)
+        if reportedSn is None or reportedSn == self.PrinterSn:
+            return
+        self.Logger.warning(f"The configured serial number '{self.PrinterSn}' doesn't match the printer. Updating the config and using '{reportedSn}'.")
+        self.PrinterSn = reportedSn
+        self.Config.SetStr(Config.SectionBambu, Config.BambuPrinterSn, reportedSn)
+        CompanionStatus.Get().OnPrinterIdChanged()
+
+
     # Fired when the MQTT connection is lost
     def _OnDisconnect(self, client:Any, userdata:Any, disconnect_flags:Any, reason_code:Any, properties:Any) -> None:
         # If the serial number is wrong in the subscribe call, instead of returning an error the Bambu Lab printers just disconnect.
         # So if we were pending a subscribe call, give the user a better error message so they know the likely cause.
-        if self.IsPendingSubscribe:
+        if self.IsPendingSubscribe and self.ConnectRefusedReason in (None, "Not authorized", "Bad user name or password"):
+            context = self.CurrentConnectionContext
+            isCloud = context is not None and context.IsCloud
+            CompanionStatus.Get().OnPrinterConnectionFailed(CompanionError.CodeCloudAuthFailed if isCloud else CompanionError.CodeAuthFailed, isGuess=self.ConnectRefusedReason is None)
             self.Logger.error("Bambu printer mqtt connection lost when trying to sub for events.")
             self.Logger.error("")
             self.Logger.error("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~")
@@ -339,6 +366,9 @@ class BambuClient:
 
             # At this point, we know the connection was successful, the access code is correct, and the SN is correct.
             self.ConsecutivelyFailedConnectionAttempts = 0
+            # Clear this, otherwise we would blame the access code if the connection is lost later, ex. because the printer is turned off.
+            self.IsPendingSubscribe = False
+            CompanionStatus.Get().OnPrinterConnected()
 
             # Sub success! Force a full state sync.
             self._ForceStateSyncAsync()

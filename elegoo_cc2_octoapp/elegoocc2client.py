@@ -13,6 +13,7 @@ from linux_host.localwebapi import LocalWebApi
 
 from octoapp.localip import LocalIpHelper
 from octoapp.logging import LoggerLike
+from octoapp.companionstatus import CompanionError, CompanionStatus
 from octoapp.mqttwebsocketproxy import MqttConnectionContext
 from octoapp.octohttprequest import OctoHttpRequest
 from octoapp.repeattimer import RepeatTimer
@@ -342,6 +343,7 @@ class ElegooCc2Client:
                     self.Client.connect(ipOrHostname, int(connectionContext.PortStr), keepalive=30)
                     self.Client.loop_forever()
             except Exception as e:
+                CompanionStatus.Get().OnPrinterConnectionFailed(CompanionError.CodePrinterUnreachable, isGuess=True)
                 if isinstance(e, ConnectionRefusedError):
                     self.Logger.warning(f"Failed to connect to the Elegoo CC2 printer {ipOrHostname}:{self.PortStr}, we will retry in a bit. {e}")
                 elif isinstance(e, TimeoutError):
@@ -401,8 +403,10 @@ class ElegooCc2Client:
 
     def _OnConnect(self, client:mqtt.Client, userdata:Any, flags:Any, reason_code:Any, properties:Any) -> None:
         if reason_code.is_failure:
-            if reason_code == 5:
+            # Compare the name, paho converts the MQTT v3 return code (4 and 5) to the MQTT v5 reason code (134 and 135).
+            if reason_code.getName() in ("Not authorized", "Bad user name or password"):
                 self.LastConnectionFailedDueToAuthError = True
+                CompanionStatus.Get().OnPrinterConnectionFailed(CompanionError.CodeAuthFailed)
                 self.Logger.error("Elegoo CC2 MQTT authentication failed (wrong access code). Update cc2_access_code in octoapp.conf under [elegoo] or re-run the installer.")
             else:
                 self.Logger.warning("Elegoo CC2 MQTT connection failed: %s", reason_code)
@@ -453,6 +457,7 @@ class ElegooCc2Client:
                 self.ConsecutivelyFailedConnectionAttempts = 0
                 self.ConsecutivelyFailedConnectionAttemptsSinceSearch = 0
                 LocalWebApi.Get().SetPrinterConnectionState(True)
+                CompanionStatus.Get().OnPrinterConnected()
                 self.Logger.info("Elegoo CC2 MQTT client is registered and subscribed.")
                 self.SendRequest(1001, waitForResponse=False)
                 self.SendRequest(1002, waitForResponse=False)
@@ -511,6 +516,7 @@ class ElegooCc2Client:
         if errorMessage != "ok":
             if "too many" in errorMessage:
                 self.LastConnectionFailedDueToTooManyClients = True
+                CompanionStatus.Get().OnPrinterConnectionFailed(CompanionError.CodeTooManyClients)
                 self.Logger.warning("Elegoo CC2 registration failed because too many clients are connected.")
             else:
                 self.Logger.error("Elegoo CC2 registration failed. Error: %s Result: %s", errorMessage, result)

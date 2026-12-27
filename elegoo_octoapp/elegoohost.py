@@ -112,7 +112,7 @@ class ElegooHost(IHostCommandHandler, IPopUpInvoker, IStateChangeHandler):
             ElegooClient.Init(TaggedLoggingAdapter(self.RawLogger, "CLIENT"), self.Config, pluginVersionStr, stateTranslator, websocketMux, ElegooFileManager.Get())
 
             # Init app storage"
-            AppStorageHelper.Init(TaggedLoggingAdapter(self.RawLogger, "APPS"), FirebaseAppStorage(TaggedLoggingAdapter(self.RawLogger, "DATABASE"), pluginVersionStr, ElegooFirebaseIdentity(TaggedLoggingAdapter(self.RawLogger, "IDENTITY"))))
+            AppStorageHelper.Init(TaggedLoggingAdapter(self.RawLogger, "APPS"), FirebaseAppStorage(TaggedLoggingAdapter(self.RawLogger, "DATABASE"), pluginVersionStr, ElegooFirebaseIdentity(TaggedLoggingAdapter(self.RawLogger, "IDENTITY"), self.Config)))
 
             # Now start the main runner!
             ElegooClient.Get().RunBlocking()

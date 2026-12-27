@@ -94,6 +94,8 @@ class Config:
     AutoActivateChamberLightForWebcam = "auto_activate_chamber_light_for_webcam"
     ElegooCc2AccessCode = "cc2_access_code"
     ElegooCc2PrinterSn = "cc2_printer_serial_number"
+    # Managed by the plugin. The last Firebase id of the printer, used to report errors while the printer can't be reached.
+    ElegooLastFirebasePrinterId = "last_firebase_printer_id"
 
 
     # This allows us to add comments into our config.
