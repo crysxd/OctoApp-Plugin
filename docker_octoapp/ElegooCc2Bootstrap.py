@@ -14,6 +14,10 @@ class ElegooCc2Bootstrap:
         # Set the printer protocol to Elegoo CC2, so the rest of the code knows which printer we're targeting and can adjust behavior accordingly.
         config.SetStr(Config.SectionElegoo, Config.ElegooPrinterProtocol, Config.ElegooPrinterProtocolCc2)
 
+        # The CC2 MQTT broker is always on 1883.
+        # Always set this to ensure it overrides the port of other companion modes, the config is persisted across container runs.
+        config.SetStr(Config.SectionCompanion, Config.CompanionKeyPort, "1883")
+
         # The printer IP is always required.
         printerIp = os.environ.get("PRINTER_IP", None)
         if printerIp is not None:
