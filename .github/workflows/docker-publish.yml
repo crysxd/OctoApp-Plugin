@@ -1,9 +1,18 @@
 name: Publish Docker image
 
+# A published release builds that release.
+# The schedule and manual runs rebuild the latest release, to pick up base image and package updates.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "23 4 1 * *"
   release:
     types: [published]
+
+# Never run in parallel, so a rebuild of an old release can't overwrite a newer "latest".
+concurrency:
+  group: docker-publish
+  cancel-in-progress: false
 
 jobs:
   push_to_registry:
@@ -15,8 +24,21 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Check out the repo
+      - name: Find the release to build
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          tag="${RELEASE_TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}"
+          test -n "$tag"
+          echo "Building release $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the release
         uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.release.outputs.tag }}
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -35,10 +57,33 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
+          # Use the checked out release instead of the workflow's commit for the labels.
+          context: git
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest
-            type=semver,pattern={{version}}
+            type=semver,pattern={{version}},value=${{ steps.release.outputs.tag }}
+
+      # Most dependencies aren't pinned, so make sure the image still works before publishing it.
+      - name: Build image for smoke test
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: octoapp-smoke-test
+
+      - name: Smoke test
+        run: |
+          docker run --rm --entrypoint /app/octoapp-env/bin/python octoapp-smoke-test -c "
+          import PIL.Image, zstandard
+          import docker_octoapp.KlipperBootstrap
+          import moonraker_octoapp.moonrakerhost
+          import bambu_octoapp.bambuhost
+          import elegoo_octoapp.elegoohost
+          import elegoo_cc2_octoapp.elegoocc2host
+          "
+          docker run --rm --entrypoint ffmpeg octoapp-smoke-test -version
 
       - name: Build and push Docker image
         id: push

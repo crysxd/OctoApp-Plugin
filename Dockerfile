@@ -1,6 +1,11 @@
 # Start with the latest alpine, for a solid base,
 # since we need some advance binaries for things like pillow and ffmpeg.
-FROM alpine:3.21.3
+# Only pin the minor version, so every build picks up the latest patch release.
+# Alpine 3.24 and newer ship Python 3.14, which our zstandard version has no prebuilt wheels for.
+FROM alpine:3.23
+
+# The base image can lag behind the package repo, so pull in all pending (security) updates.
+RUN apk upgrade --no-cache
 
 # Create a non-root user to run, so we don't run as root.
 # There's no need to run as root and it helps some platforms like openshift.
