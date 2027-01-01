@@ -20,10 +20,11 @@ Based on this Docker Compose: [GitHub Repo File](https://github.com/crysxd/OctoP
 
 ## Required Image Setup Information
 
-There are three modes of the OctoApp docker image depending on what 3D printer you're trying to use.
+There are four modes of the OctoApp docker image depending on what 3D printer you're trying to use.
 
 - `COMPANION_MODE=bambu` - Bambu Companion Plugin for Bambu Lab 3D printer.
 - `COMPANION_MODE=elegoo` - Elegoo Companion Plugin for the Elegoo Centauri & Centauri Carbon.
+- `COMPANION_MODE=elegoo_cc2` - Elegoo CC2 Companion Plugin for the Elegoo Centauri 2 & Centauri Carbon 2.
 - `COMPANION_MODE=klipper` - For Klipper / Moonraker based 3D printers.
 
 Different companion modes need different printer information.
@@ -51,6 +52,20 @@ To use Elegoo Companion Plugin, you need to get the following information.
 The IP address must be set as an environment var when you first run the container. Once the container is run, you don't need to include them again, unless you want to update the values.
 
 - PRINTER_IP=(ip address)
+
+### Elegoo CC2 Companion Plugin
+
+To use Elegoo CC2 Companion Plugin, you need to get the following information.
+
+- Your Elegoo printer's IP address. - https://github.com/crysxd/OctoApp-Plugin/wiki/Installation-on-Elegoo-Centauri#finding-your-elegoos-ip-address
+- Your printer's access code, shown on the printer's touch screen under Settings > LAN Only. If the access code is disabled, use `123456`.
+- (optional) Your printer's serial number. Auto-detected on first run if not set.
+
+These values must be set as environment vars when you first run the container. Once the container is run, you don't need to include them again, unless you want to update the values.
+
+- PRINTER_IP=(ip address)
+- ACCESS_CODE=(code)
+- SERIAL_NUMBER=(serial number)
 
 ### Klipper Companion
 
